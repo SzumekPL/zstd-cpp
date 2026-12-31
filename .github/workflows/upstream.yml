@@ -1,0 +1,35 @@
+name: Upstream
+
+# Weekly: is there a newer upstream release? If so, build and test against it and open an issue.
+on:
+  schedule:
+    - cron: '17 6 * * 1' # Mondays 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false # this job builds a new upstream release
+      - id: check
+        run: bash .github/upstream-check.sh
+      - name: Open an issue (once per release)
+        if: steps.check.outputs.status != 'current'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.check.outputs.tag }}
+          STATUS: ${{ steps.check.outputs.status }}
+        run: |
+          if gh issue list --state all --search "\"Upstream $TAG:\" in:title" --json title -q '.[].title' |
+             grep -qF "Upstream $TAG:"; then
+            echo "An issue for $TAG already exists"
+          else
+            gh issue create --title "Upstream $TAG: tests $STATUS" --body-file upstream-report.md
+          fi

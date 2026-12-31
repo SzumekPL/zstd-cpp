@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.compiler }} ${{ matrix.config }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang, msvc]
+        config: [Debug, Release]
+        include:
+          - { compiler: gcc, os: ubuntu-latest, cc: gcc, cxx: g++ }
+          - { compiler: clang, os: ubuntu-latest, cc: clang, cxx: clang++ }
+          - { compiler: msvc, os: windows-latest }
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DCMAKE_CXX_STANDARD=23
+      - run: cmake --build build --config ${{ matrix.config }} --parallel
+      - run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure
+      - name: Install, then build and run test/consumer with find_package
+        if: hashFiles('test/consumer/CMakeLists.txt') != ''
+        shell: bash
+        run: |
+          cmake --install build --config ${{ matrix.config }} --prefix "${{ github.workspace }}/install"
+          cmake -S test/consumer -B build-consumer -DCMAKE_BUILD_TYPE=${{ matrix.config }} "-DCMAKE_PREFIX_PATH=${{ github.workspace }}/install"
+          cmake --build build-consumer --config ${{ matrix.config }}
+          ctest --test-dir build-consumer -C ${{ matrix.config }} --output-on-failure
+
+  # The jobs above build in C++23; this one checks the C++17 stand-ins (tl::expected, span-lite).
+  # The test/consumer step above builds in the compiler's default standard, C++17 on GCC and MSVC.
+  cxx17:
+    name: gcc C++17
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=17
+      - run: cmake --build build --parallel
+      - run: ctest --test-dir build --output-on-failure
+
+  sanitizers:
+    name: gcc ASan+UBSan
+    runs-on: ubuntu-latest
+    env:
+      # Leaks, double free, out-of-bounds, UB; any report fails the test.
+      # No enum check: C flag enums and the bad-input tests hold out-of-range enum values on purpose.
+      SAN: -fsanitize=address,undefined -fno-sanitize=enum -fno-sanitize-recover=all -fno-omit-frame-pointer
+    steps:
+      - uses: actions/checkout@v7
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug "-DCMAKE_C_FLAGS=$SAN" "-DCMAKE_CXX_FLAGS=$SAN"
+      - run: cmake --build build --parallel
+      - run: ctest --test-dir build --output-on-failure
